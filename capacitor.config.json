@@ -1,0 +1,8 @@
+{
+  "appId": "com.nfl.utilities",
+  "appName": "NFL Utilities",
+  "webDir": "dist",
+  "backgroundColor": "#ecebfa",
+  "android": { "allowMixedContent": false },
+  "server": { "androidScheme": "https" }
+}
