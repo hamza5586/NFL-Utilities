@@ -126,9 +126,9 @@ function Scan({ onDone }: { onDone: () => void }) {
       {!hasKey ? (
         <div className="card p-4 space-y-3">
           <p className="font-bold text-[16px] flex items-center gap-2"><KeyRound size={18} />One-time setup</p>
-          <p className="text-[14px] text-fg3">Paste the AI key once (sk-ant-…). It stays on this phone only.</p>
-          <input type="password" className="input !h-[52px] !font-mono" placeholder="sk-ant-…" value={keyDraft} onChange={e => setKeyDraft(e.target.value)} />
-          <button className="btn btn-primary w-full !h-[52px]" disabled={!keyDraft.trim().startsWith('sk-')} onClick={() => { setSettings({ aiKey: keyDraft.trim() }); setKeyDraft('') }}>Save key</button>
+          <p className="text-[14px] text-fg3">Paste your AI key once. Free key: console.groq.com → API Keys (starts with gsk_). An Anthropic key (sk-ant-…) also works. It stays on this phone only.</p>
+          <input type="password" className="input !h-[52px] !font-mono" placeholder="gsk_… or sk-ant-…" value={keyDraft} onChange={e => setKeyDraft(e.target.value)} />
+          <button className="btn btn-primary w-full !h-[52px]" disabled={!/^(sk-|gsk_)/.test(keyDraft.trim())} onClick={() => { setSettings({ aiKey: keyDraft.trim() }); setKeyDraft('') }}>Save key</button>
         </div>
       ) : (<>
         <div className="card p-4">

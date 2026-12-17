@@ -78,7 +78,52 @@ export function shiftWindow(shift: 'A' | 'B' | 'C'): { name: string; from: strin
 
 export interface RunOpts { key: string; model: string; files: AiFile[]; date: string; shift: 'A' | 'B' | 'C'; style: string; signal?: AbortSignal; onProgress?: (chars: number) => void }
 
+export const GROQ_MODEL = 'qwen/qwen3.8-27b'
+export const isGroq = (key: string) => key.trim().startsWith('gsk_')
+const JSON_SHAPE = `Answer with ONE JSON object only (no text before or after it, no markdown), exactly this shape:
+{"forms":[{"file":1,"page":1,"name":"form title","dateWritten":"date as written or null"}],
+ "rows":[{"asset":"CH-01","key":"cwIn","label":"paper parameter name","unit":"°C","file":1,"page":1,"cells":[{"t":"14:00","raw":"9.8","c":"h","alt":"only if a second reading is possible"}]}],
+ "states":[{"asset":"GA37-VSD","t":"18:00","word":"Stand By","c":"h","file":1,"page":1}],
+ "notMapped":[{"form":"form name","label":"paper parameter that has no place in the app"}]}
+c = your confidence for that cell: "h" sure, "m" fairly sure, "l" doubtful (then put the other possible reading in alt). Use empty arrays when there is nothing.`
+
+/** Groq (free): same task, OpenAI-style request, JSON mode. Groq takes at most 3 images per request, so pages are sent in groups of 3. */
+async function readGroq(o: RunOpts): Promise<AiOut> {
+  const w = shiftWindow(o.shift)
+  if (o.files.some(f => f.isPdf)) throw new Error('Groq reads photos only (not PDF). Take photos of the pages, or use an Anthropic key for PDF.')
+  const out: AiOut = { forms: [], rows: [], states: [], notMapped: [] }
+  for (let off = 0; off < o.files.length; off += 3) {
+    const grp = o.files.slice(off, off + 3), content: any[] = []
+    grp.forEach((f, i) => { content.push({ type: 'text', text: `File ${i + 1}: ${f.name}` }); content.push({ type: 'image_url', image_url: { url: `data:${f.mime};base64,${f.b64}` } }) })
+    content.push({ type: 'text', text: `APP FIELDS YOU MAY MAP TO (asset id = name: field key = label [unit]):\n${catalogue()}\n${HINTS}\n${RULES(o.date, w.name, w.from, w.to, o.style)}\n\n${JSON_SHAPE}` })
+    let res: Response
+    try {
+      res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST', signal: o.signal, headers: { 'content-type': 'application/json', authorization: `Bearer ${o.key.trim()}` },
+        body: JSON.stringify({ model: GROQ_MODEL, temperature: 0, max_completion_tokens: 8192, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: 'You are a meticulous data-entry clerk transcribing handwritten industrial logsheets. You copy what is written, exactly. You never guess and never fill gaps. You answer in JSON.' }, { role: 'user', content }] }),
+      })
+    } catch (e: any) { if (e?.name === 'AbortError') throw e; throw new Error('Could not reach the AI service. Check the internet connection.') }
+    if (!res.ok) {
+      let msg = ''; try { msg = (await res.json())?.error?.message ?? '' } catch { /* ignore */ }
+      if (res.status === 401) throw new Error('The Groq key is not accepted. Check the key (it starts with gsk_).')
+      if (res.status === 429) throw new Error('Groq free limit reached for now. Wait a minute and try again.')
+      if (res.status === 413) throw new Error('The photos are too big for Groq. Send fewer pages at a time.')
+      throw new Error(`Groq refused the request (${res.status}). ${msg}`.trim())
+    }
+    const j = await res.json(), ch = j?.choices?.[0]
+    if (ch?.finish_reason === 'length') throw new Error('The sheet was too big for one read. Send fewer pages at a time.')
+    let txt: string = String(ch?.message?.content ?? '').replace(/<think>[\s\S]*?<\/think>/g, '')
+    const a = txt.indexOf('{'), b = txt.lastIndexOf('}')
+    let d: any; try { d = JSON.parse(txt.slice(a, b + 1)) } catch { throw new Error('The AI answer was not readable. Please try again.') }
+    const sh = (x: any) => (typeof x?.file === 'number' ? { ...x, file: x.file + off } : { ...x, file: off + 1 })
+    out.forms.push(...(d.forms ?? []).map(sh)); out.rows.push(...(d.rows ?? []).map(sh)); out.states.push(...(d.states ?? []).map(sh)); out.notMapped.push(...(d.notMapped ?? []))
+    o.onProgress?.(txt.length)
+  }
+  return out
+}
+
 export async function readSheet(o: RunOpts): Promise<AiOut> {
+  if (isGroq(o.key)) return readGroq(o)
   const w = shiftWindow(o.shift)
   const content: any[] = []
   o.files.forEach((f, i) => {

@@ -79,7 +79,7 @@ export default function AiImport({ date, shift, onClose, onDone }: { date: strin
                 {(!hasKey || editKey) ? (
                   <div className="mt-3 space-y-2">
                     <p className="text-[12.5px] text-fg3">Ek dafa Anthropic API key daalni hoti hai (console.anthropic.com → API keys). Key sirf is computer par save hoti hai, backup file mein nahi jati.</p>
-                    <div className="flex gap-2"><input type="password" className="input !font-mono" placeholder="sk-ant-…" value={keyDraft} onChange={e => setKeyDraft(e.target.value)} /><Btn tone="primary" disabled={!keyDraft.trim().startsWith('sk-')} onClick={() => { setSettings({ aiKey: keyDraft.trim() }); setKeyDraft(''); setEditKey(false) }}>Save key</Btn></div>
+                    <div className="flex gap-2"><input type="password" className="input !font-mono" placeholder="sk-ant-…" value={keyDraft} onChange={e => setKeyDraft(e.target.value)} /><Btn tone="primary" disabled={!/^(sk-|gsk_)/.test(keyDraft.trim())} onClick={() => { setSettings({ aiKey: keyDraft.trim() }); setKeyDraft(''); setEditKey(false) }}>Save key</Btn></div>
                   </div>
                 ) : (
                   <div className="mt-2 flex items-center gap-3 flex-wrap">
