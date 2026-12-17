@@ -28,8 +28,6 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: android-actions/setup-android@v3
-
       - name: Copy web build into Android project
         run: npx cap sync android
 
