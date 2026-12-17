@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, Beaker, Camera, Check, ClipboardPen, Gauge, Image as ImgIcon, KeyRound, Moon, ScanLine, Settings2, Sparkles, Sun, X, FlaskConical } from 'lucide-react'
+import { Activity, Beaker, Camera, Download, FileText, FileSpreadsheet, Check, ClipboardPen, Gauge, Image as ImgIcon, KeyRound, Moon, ScanLine, Settings2, Sparkles, Sun, X, FlaskConical } from 'lucide-react'
 import { useData, type Val } from '../data/store'
 import { useList, useSnap } from '../data/hooks'
 import { useNav } from '../ui/nav'
@@ -9,6 +9,8 @@ import { ASSET, AREAS } from '../data/schema'
 import { computeAll } from '../data/consumption'
 import { fmt } from '../ui/kit'
 import { chemState } from '../data/chem'
+import { download, downloadXlsx, logsheetRows } from '../lib/files'
+import { tablePdf } from '../lib/pdf'
 import { ago, SHIFT_LABEL, SHIFT_START, addDays, fmtDay, ymd, type Shift } from '../lib/time'
 import { STYLE_COL, STYLE_ROW, prepFile, readSheet, type AiFile, type AiOut } from '../ai/extract'
 import { blocked, rangeOnly, buildReview, checkValue, fmtVal, parseNum, type Ctx, type RCell, type Review } from '../ai/review'
@@ -261,9 +263,63 @@ function Used() {
     </div>)
 }
 
+/* ───────────── History: download everything as Excel or PDF ───────────── */
+function History({ onClose }: { onClose: () => void }) {
+  const list = useList(), snap = useSnap(), { chems, toast } = useData(), today = ymd(Date.now())
+  const first = list.length ? list[0].date : today
+  const [rng, setRng] = useState<'today' | 'yest' | 'w' | 'm' | 'all' | 'pick'>('w'), [pf, setPf] = useState(addDays(today, -6)), [pt, setPt] = useState(today), [busy, setBusy] = useState('')
+  const [from, to] = rng === 'today' ? [today, today] : rng === 'yest' ? [addDays(today, -1), addDays(today, -1)] : rng === 'w' ? [addDays(today, -6), today] : rng === 'm' ? [addDays(today, -29), today] : rng === 'all' ? [first, today] : [pf, pt]
+  const stamp = `${from}_to_${to}`, sub = `Period: ${fmtDay(from)} to ${fmtDay(to)}  ·  Generated ${new Date().toLocaleString('en-GB')}`
+  type T = { name: string; title: string; header: string[]; rows: (string | number | null)[][]; pdfMax?: number }
+  const build = (id: string): T => {
+    if (id === 'read') { const r = logsheetRows(list, from, to); return { name: `NFL_Readings_${stamp}`, title: 'All readings', header: r[0] as string[], rows: r.slice(1) as any, pdfMax: 4000 } }
+    if (id === 'cons') {
+      const C = computeAll(list, from, to), ids = ['steam', 'gas', 'diesel', 'chkwh', 'ro', 'raw', 'grid', 'fw'].filter(i => C.has(i)), rs = ids.map(i => C.by(i))
+      const rows: (string | number | null)[][] = C.buckets.map((b, i) => [b.label, ...rs.map(r => r.buckets[i] == null ? null : Math.round((r.buckets[i] as number) * 10) / 10)])
+      rows.push(['TOTAL', ...rs.map(r => r.used == null ? null : Math.round(r.used * 10) / 10)])
+      return { name: `NFL_Consumption_${stamp}`, title: 'Consumption', header: ['Period', ...rs.map(r => `${r.row.label} (${r.row.unit})`)], rows }
+    }
+    if (id === 'cstock') return { name: `NFL_Chemical_stock_${today}`, title: 'Chemical stock', header: ['Chemical', 'Unit', 'In stock now', 'Used today', 'Used total', 'Received', 'Counted from'], rows: chems.map(c => { const r = chemState(c, list); return [c.name, c.unit, r.stock == null ? null : Math.round(r.stock * 10) / 10, Math.round(r.usedToday * 10) / 10, Math.round(r.usedTotal * 10) / 10, Math.round(r.received * 10) / 10, r.since ? ymd(r.since) : null] }) }
+    if (id === 'clog') return { name: `NFL_Chemical_log_${stamp}`, title: 'Chemical stock log', header: ['Date', 'Chemical', 'What', 'Quantity', 'Unit', 'Note', 'By'], rows: chems.flatMap(c => c.moves.filter(m => ymd(m.at) >= from && ymd(m.at) <= to).map(m => ({ at: m.at, r: [ymd(m.at), c.name, m.kind === 'in' ? 'Stock came' : m.kind === 'out' ? 'Used' : 'Counted', m.qty, c.unit, m.note ?? '', m.by ?? ''] as (string | number | null)[] }))).sort((a, b) => a.at - b.at).map(x => x.r) }
+    const now = Date.now(), lbl = (x: (typeof snap)[string]) => (x.last == null || now - x.last > 10 * 3600_000 ? 'No recent reading' : x.status === 'breakdown' ? 'Breakdown' : x.idle ? 'Standby' : 'Running')
+    return { name: `NFL_Machine_status_${today}`, title: 'Machine status', header: ['Area', 'Equipment', 'Status', 'Last reading', 'Operator'], rows: Object.values(snap).filter(x => x.asset.run).map(x => [AREAS.find(a => a.id === x.area)?.name ?? x.area, x.asset.name, lbl(x), x.last ? new Date(x.last).toLocaleString('en-GB') : '—', x.operator ?? '']) }
+  }
+  const go = async (id: string, fmtId: 'xlsx' | 'pdf') => {
+    const t = build(id)
+    if (!t.rows.length) { toast({ title: 'No data in this period', tone: 'warn' }); return }
+    setBusy(id + fmtId)
+    try {
+      if (fmtId === 'xlsx') await downloadXlsx(t.name + '.xlsx', [t.header, ...t.rows])
+      else { if (t.pdfMax && t.rows.length > t.pdfMax) { toast({ title: `${t.rows.length} rows is too many for a PDF`, body: 'Choose a shorter period, or use Excel.', tone: 'warn' }); setBusy(''); return }
+        await download(t.name + '.pdf', tablePdf('NFL Utilities — ' + t.title, sub, t.header, t.rows), 'application/pdf') }
+    } catch (e: any) { toast({ title: 'Could not create the file', body: e?.message, tone: 'alarm' }) }
+    setBusy('')
+  }
+  const cards: [string, string, string, boolean][] = [['read', 'All readings', 'Every value from the logsheets', true], ['cons', 'Consumption', 'Steam, gas, diesel, power, water — day by day', true], ['cstock', 'Chemical stock', 'Stock now, used and received', false], ['clog', 'Chemical log', 'Every stock in / use / count', true], ['mach', 'Machine status', 'Running, standby, breakdown now', false]]
+  return (
+    <div className="fixed inset-0 z-[130] flex flex-col" style={{ background: 'var(--bg)', paddingTop: 'max(8px, env(safe-area-inset-top))' }}>
+      <header className="flex items-center gap-2 px-4 py-2 shrink-0"><h1 className="text-[24px] font-extrabold tracking-tight flex-1">History & reports</h1><button onClick={onClose} className="size-10 rounded-full grid place-items-center" style={{ background: 'var(--surface-2)' }} aria-label="Close"><X size={20} /></button></header>
+      <div className="flex-1 overflow-y-auto px-3 pb-10 space-y-3">
+        <div className="card p-3 space-y-2.5">
+          <p className="text-[13px] font-semibold text-fg3 px-1">Which period?</p>
+          <div className="flex gap-2 flex-wrap">{([['today', 'Today'], ['yest', 'Yesterday'], ['w', '7 days'], ['m', '30 days'], ['all', 'Everything'], ['pick', 'Pick dates']] as const).map(([k, l]) => <button key={k} onClick={() => setRng(k)} className={`pill !h-[44px] ${rng === k ? 'pill-on' : ''}`}>{l}</button>)}</div>
+          {rng === 'pick' && <div className="grid grid-cols-2 gap-2"><input type="date" className="input !h-[48px]" value={pf} onChange={e => e.target.value && setPf(e.target.value)} /><input type="date" className="input !h-[48px]" value={pt} onChange={e => e.target.value && setPt(e.target.value)} /></div>}
+          <p className="text-[13px] text-fg3 px-1">{fmtDay(from)} → {fmtDay(to)}</p>
+        </div>
+        {cards.map(([id, t, d, ranged]) => <div key={id} className="card p-4">
+          <p className="text-[17px] font-extrabold">{t}</p><p className="text-[13px] text-fg3">{d}{!ranged ? ' (as of now)' : ''}</p>
+          <div className="grid grid-cols-2 gap-2 mt-3">
+            <button className="btn btn-outline !h-[50px] gap-2" disabled={!!busy} onClick={() => go(id, 'xlsx')}><FileSpreadsheet size={19} style={{ color: '#1d7a46' }} />{busy === id + 'xlsx' ? '…' : 'Excel'}</button>
+            <button className="btn btn-outline !h-[50px] gap-2" disabled={!!busy} onClick={() => go(id, 'pdf')}><FileText size={19} style={{ color: '#c0392b' }} />{busy === id + 'pdf' ? '…' : 'PDF'}</button>
+          </div></div>)}
+        <p className="text-[12.5px] text-fg3 text-center px-4">On the phone the file opens the share sheet — save it to Files, or send it by WhatsApp / e-mail.</p>
+      </div>
+    </div>)
+}
+
 /* ───────────── shell ───────────── */
 export default function MobileApp() {
-  const [tab, setTab] = useState<Tab>('scan'), [menu, setMenu] = useState(false)
+  const [tab, setTab] = useState<Tab>('scan'), [menu, setMenu] = useState(false), [hist, setHist] = useState(false)
   const { theme } = useData(s => s.settings), setSettings = useData(s => s.setSettings)
   const sampleOn = useData(s => Object.values(s.sheets).some(x => x.sample)), { loadSample, clearSample, toast } = useData()
   const log = useNav(s => s.log)
@@ -286,6 +342,7 @@ export default function MobileApp() {
       </main>
       {menu && <div className="fixed inset-0 z-[110]" style={{ background: 'rgba(15,23,42,.45)' }} onClick={() => setMenu(false)}>
         <div className="absolute inset-x-0 bottom-0 rounded-t-[28px] p-4 pb-[calc(env(safe-area-inset-bottom)+16px)] space-y-2.5" style={{ background: 'var(--surface-1)' }} onClick={e => e.stopPropagation()}>
+          <button onClick={() => { setMenu(false); setHist(true) }} className="btn btn-primary w-full !h-[56px] !text-[16px]"><Download size={19} />History & reports (Excel / PDF)</button>
           <button onClick={() => setSettings({ theme: theme === 'dark' ? 'light' : 'dark' })} className="btn btn-outline w-full !h-[52px]">{theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}{theme === 'dark' ? 'Light mode' : 'Dark mode'}</button>
           <button onClick={() => { if (sampleOn) { const n = clearSample(); toast({ title: 'Demo data cleared', body: `${n} demo logsheets removed`, tone: 'ok' }) } else { const n = loadSample(); toast({ title: 'Demo data added', body: `${n} demo logsheets added`, tone: 'ok' }) } setMenu(false) }} className="btn btn-outline w-full !h-[52px]"><FlaskConical size={18} />{sampleOn ? 'Clear demo data' : 'Add demo data'}</button>
           <button onClick={() => { setSettings({ aiKey: '' }); setMenu(false) }} className="btn btn-outline w-full !h-[52px]"><KeyRound size={18} />Change AI key</button>
@@ -296,6 +353,7 @@ export default function MobileApp() {
           <span className="h-[32px] w-[48px] rounded-full grid place-items-center" style={on ? { background: 'var(--primary-soft)' } : undefined}><t.I size={24} strokeWidth={on ? 2.3 : 1.9} /></span>
           <span className="text-[11.5px] font-bold">{t.label}</span></button> })}
       </nav>
+      {hist && <History onClose={() => setHist(false)} />}
       <Toaster />
     </div>)
 }
